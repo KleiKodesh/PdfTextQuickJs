@@ -63,7 +63,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: native, path: bin }
       - uses: actions/setup-node@v4
-        with: { node-version: '22' }
+        with: { node-version: '24' }
       - name: The host app's pdf.js fork build
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -85,7 +85,7 @@ jobs:
           while read -r f; do cp "$f" pdfs/; done < list.txt
           echo "corpus: $(ls pdfs | wc -l) PDFs"
       - name: Node reference
-        run: node test/node-reference.mjs "$PWD/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf | tail -n 5
+        run: node test/node-reference.mjs "$PWD/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf
       - name: DLL
         run: |
           ./bin/pdftext_cli.exe pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs pdfjs/node_modules/pdfjs-dist/build/pdf.worker.min.mjs pdfs/*.pdf > dll.log
