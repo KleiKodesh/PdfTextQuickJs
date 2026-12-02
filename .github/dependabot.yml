@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Keeps the quickjs submodule (third_party/quickjs) at quickjs-ng's latest commit. Its pull requests are
+  # merged by .github/workflows/native.yml only after the DLL builds and its text matches pdf.js in Node.
+  - package-ecosystem: "gitsubmodule"
+    directory: "/"
+    schedule:
+      interval: "daily"

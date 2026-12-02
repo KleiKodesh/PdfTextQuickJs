@@ -84,3 +84,7 @@ After changing `js/polyfills.mjs`: `cd js && npm ci && node build.mjs`, and comm
 - web-streams-polyfill (bundled into `js/gen/polyfills.js`): MIT.
 - mimalloc (CI build): MIT.
 - pdf.js: Apache-2.0 - not included; loaded from the host at run time.
+
+## Updates
+
+Dependabot (`.github/dependabot.yml`) proposes the latest quickjs-ng commit for `third_party/quickjs` daily. `native.yml` builds and tests each such pull request and merges it only when the DLL's text matches pdf.js in Node; it then builds `main`'s release, because a merge made with `GITHUB_TOKEN` starts no push workflow.
