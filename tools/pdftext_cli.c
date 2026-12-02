@@ -32,7 +32,7 @@ static int count_pages(const char *json)
     /* Top-level array elements: strings or null. */
     int depth = 0, n = 0, in_str = 0, any = 0;
     for (const char *p = json; *p; p++) {
-        if (in_str) { if (*p == '\') { if (p[1]) p++; } else if (*p == '"') in_str = 0; continue; }
+        if (in_str) { if (*p == '\\') { if (p[1]) p++; } else if (*p == '"') in_str = 0; continue; }
         if (*p == '"') { in_str = 1; if (depth == 1) any = 1; }
         else if (*p == '[') depth++;
         else if (*p == ']') depth--;
@@ -45,7 +45,7 @@ static int count_pages(const char *json)
 static void print_name(const char *path)
 {
     const char *b = path;
-    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\') b = p + 1;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
     for (; *b; b++) putchar((*b >= 0x20 && *b < 0x7f) ? *b : '?');
 }
 

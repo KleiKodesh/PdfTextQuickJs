@@ -188,9 +188,9 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
 
 /* ---------- event loop ---------- */
 
-static int interrupt_handler(JSRuntime *rt, void *opaque)
+static int interrupt_handler(JSContext *ctx, void *opaque)
 {
-    (void)rt;
+    (void)ctx;
     return is_cancelled((pdftext_extractor *)opaque);
 }
 
