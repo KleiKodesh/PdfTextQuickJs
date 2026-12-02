@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    .NET wrapper of pdftext.dll (src/pdftext.c): page text of PDF files through the host's pdf.js in QuickJS.
+    netstandard2.0, plain blittable DllImport + SafeHandle: AOT-safe, no runtime marshalling of strings or
+    arrays, no dependencies.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>PdfTextQuickJs</RootNamespace>
+    <PackageId>PdfTextQuickJs</PackageId>
+    <Version>1.0.0</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>PDF page text through the host's pdf.js, run in QuickJS (quickjs-ng).</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- The native library: native\pdftext.dll (a local CMake build may be copied there), else fetched below. -->
+  <PropertyGroup>
+    <PdfTextNativeDir>$(MSBuildThisFileDirectory)..\..\native\</PdfTextNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(PdfTextNativeDir)pdftext.dll" Condition="Exists('$(PdfTextNativeDir)pdftext.dll')">
+      <Link>pdftext.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <PackagePath>runtimes/win-x64/native/</PackagePath>
+    </Content>
+  </ItemGroup>
+
+  <!-- Prebuilt Windows library for submodule hosts (KitveiHakodesh): when no library is in
+       $(PdfTextNativeDir), or the one there was fetched for another commit, download the DLL that
+       .github/workflows/native.yml attached to the prerelease native-<this checkout's commit>, so a
+       host builds without a C toolchain. A DLL with no .sha stamp beside it (built locally) is never
+       replaced; copying a local build over a fetched DLL must delete the stamp.
+       Opt out: PdfTextFetchPrebuiltNative=false. Needs MSBuild 16.8+ (DownloadFile). Runs before
+       AssignTargetPaths, so the DLL is copied to the consumer's output on the first build too. -->
+  <Target Name="PdfTextFetchPrebuiltNative" BeforeTargets="AssignTargetPaths"
+          Condition="'$(PdfTextFetchPrebuiltNative)' != 'false' and '$(OS)' == 'Windows_NT'">
+    <PropertyGroup>
+      <_PtNativeDll>$(PdfTextNativeDir)pdftext.dll</_PtNativeDll>
+      <_PtNativeStamp>$(PdfTextNativeDir)pdftext.sha</_PtNativeStamp>
+      <_PtNativeTemp>$(PdfTextNativeDir)pdftext.dll.$([System.Guid]::NewGuid().ToString('N')).tmp</_PtNativeTemp>
+    </PropertyGroup>
+    <Exec Command="git rev-parse HEAD" WorkingDirectory="$(MSBuildThisFileDirectory)" ConsoleToMSBuild="true"
+          StandardOutputImportance="low" ContinueOnError="true" IgnoreExitCode="true"
+          Condition="!Exists('$(_PtNativeDll)') or Exists('$(_PtNativeStamp)')">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_PtCommit" />
+    </Exec>
+    <ReadLinesFromFile File="$(_PtNativeStamp)" Condition="Exists('$(_PtNativeStamp)')">
+      <Output TaskParameter="Lines" PropertyName="_PtFetchedCommit" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <_PtNeedFetch>false</_PtNeedFetch>
+      <_PtNeedFetch Condition="'$(_PtCommit)' != '' and ('$(_PtCommit)' != '$(_PtFetchedCommit)' or !Exists('$(_PtNativeDll)'))">true</_PtNeedFetch>
+    </PropertyGroup>
+    <Error Condition="'$(_PtCommit)' == '' and !Exists('$(_PtNativeDll)')"
+           Text="PdfTextQuickJs: no native library in $(PdfTextNativeDir) and no git commit to fetch one for. Build it with CMake (README) and copy pdftext.dll there, or build from a git checkout." />
+    <Message Importance="high" Text="PdfTextQuickJs: fetching the native library of $(_PtCommit)" Condition="'$(_PtNeedFetch)' == 'true'" />
+    <MakeDir Directories="$(PdfTextNativeDir)" Condition="'$(_PtNeedFetch)' == 'true'" />
+    <DownloadFile Condition="'$(_PtNeedFetch)' == 'true'" ContinueOnError="true" SkipUnchangedFiles="false" Retries="3" RetryDelayMilliseconds="3000"
+                  DestinationFolder="$(PdfTextNativeDir)" DestinationFileName="$([System.IO.Path]::GetFileName('$(_PtNativeTemp)'))"
+                  SourceUrl="https://github.com/KleiKodesh/PdfTextQuickJs/releases/download/native-$(_PtCommit)/pdftext.dll" />
+    <Error Condition="'$(_PtNeedFetch)' == 'true' and !Exists('$(_PtNativeTemp)')"
+           Text="PdfTextQuickJs: no prebuilt native library for commit $(_PtCommit) (release native-$(_PtCommit)). Wait for the native workflow of that commit, build pdftext.dll with CMake, or pass -p:PdfTextFetchPrebuiltNative=false." />
+    <Copy Condition="'$(_PtNeedFetch)' == 'true'" SourceFiles="$(_PtNativeTemp)" DestinationFiles="$(_PtNativeDll)" Retries="5" RetryDelayMilliseconds="200" />
+    <Delete Condition="'$(_PtNeedFetch)' == 'true'" Files="$(_PtNativeTemp)" />
+    <WriteLinesToFile Condition="'$(_PtNeedFetch)' == 'true'" File="$(_PtNativeStamp)" Lines="$(_PtCommit)" Overwrite="true" />
+    <ItemGroup Condition="Exists('$(_PtNativeDll)')">
+      <Content Remove="$(_PtNativeDll)" />
+      <Content Include="$(_PtNativeDll)" Link="pdftext.dll" CopyToOutputDirectory="PreserveNewest"
+               PackagePath="runtimes/win-x64/native/" />
+    </ItemGroup>
+  </Target>
+
+</Project>
