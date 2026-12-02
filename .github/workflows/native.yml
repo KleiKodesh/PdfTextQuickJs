@@ -1,0 +1,114 @@
+# Windows x64 pdftext.dll per commit of the default branch, attached to the prerelease `native-<full sha>`
+# (release assets, not workflow artifacts: some networks block artifact downloads). Hosts (KitveiHakodesh)
+# hold this repo as a git submodule; csharp/PdfTextQuickJs fetches the DLL of its checkout's commit.
+# The test job compares the DLL with pdf.js in Node, both on the host app's pdf.js fork build. Numbers only.
+name: native
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: native-${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { shell: "msys2 {0}" } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-mimalloc
+            mingw-w64-ucrt-x86_64-binutils
+      - name: Build
+        run: |
+          set -eo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPDFTEXT_MIMALLOC=ON
+          cmake --build build 2>&1 | tail -n 30
+          ls -l build/pdftext.dll build/pdftext_cli.exe
+      - name: No MSYS2 runtime DLLs
+        run: |
+          set -eo pipefail
+          for f in build/pdftext.dll build/pdftext_cli.exe; do
+            deps=$(objdump -p "$f" | sed -n 's/.*DLL Name: //p' | tr '\n' ' ')
+            echo "$f imports: $deps"
+            if echo "$deps" | grep -qiE 'libgcc|libwinpthread|libstdc|mimalloc|msys-'; then echo "::error::$f needs an MSYS2 DLL"; exit 1; fi
+          done
+          echo "exports: $(objdump -p build/pdftext.dll | grep -o 'pdftext_[a-z_]*' | sort -u | tr '\n' ' ')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: |
+            build/pdftext.dll
+            build/pdftext_cli.exe
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native, path: bin }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: The host app's pdf.js fork build
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eo pipefail
+          gh api repos/KleiKodesh/KleiKodeshProject/contents/KitveiHakodesh/vue-frontend/package.json -q .content | base64 -d > host-package.json
+          url=$(node test/pdfjs-url.mjs host-package.json)
+          echo "pdfjs-dist: $url"
+          mkdir -p pdfjs && cd pdfjs && echo '{"private":true}' > package.json
+          npm i --no-audit --no-fund "$url" > /dev/null
+          ls -l node_modules/pdfjs-dist/build/pdf.min.mjs node_modules/pdfjs-dist/build/pdf.worker.min.mjs
+      - name: pdf.js test corpus (KleiKodesh/pdf.js test/pdfs)
+        run: |
+          set -eo pipefail
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/KleiKodesh/pdf.js.git corpus
+          git -C corpus sparse-checkout set test/pdfs
+          mkdir -p pdfs
+          # PDFs under 1 MB in the folder (linked files are not in git).
+          find corpus/test/pdfs -maxdepth 1 -iname '*.pdf' -size -1024k | sort | head -n 300 > list.txt
+          while read -r f; do cp "$f" pdfs/; done < list.txt
+          echo "corpus: $(ls pdfs | wc -l) PDFs"
+      - name: Node reference
+        run: node test/node-reference.mjs "$PWD/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf | tail -n 5
+      - name: DLL
+        run: |
+          ./bin/pdftext_cli.exe pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs pdfjs/node_modules/pdfjs-dist/build/pdf.worker.min.mjs pdfs/*.pdf > dll.log
+          echo "exit=$?"
+          grep -E '^(VERSION|INIT|REINIT)' dll.log
+          echo "error names:"; grep -E '^ERRNAME' dll.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20
+      - name: Compare (numbers only)
+        run: node test/compare.mjs dll.log pdfs/*.pdf
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: native, path: bin }
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "native-${{ github.sha }}" -R "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release upload "native-${{ github.sha }}" bin/pdftext.dll --clobber -R "${{ github.repository }}"
+          else
+            gh release create "native-${{ github.sha }}" bin/pdftext.dll -R "${{ github.repository }}" \
+              --target "${{ github.sha }}" --prerelease \
+              --title "Native Windows x64 ${GITHUB_SHA::8}" \
+              --notes "pdftext.dll (windows-x64) built from ${{ github.sha }} by native.yml."
+          fi

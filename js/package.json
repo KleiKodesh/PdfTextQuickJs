@@ -1,0 +1,9 @@
+{
+  "name": "pdftext-quickjs-js",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "0.25.0",
+    "web-streams-polyfill": "4.2.0"
+  }
+}
