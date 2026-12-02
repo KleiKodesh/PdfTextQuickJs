@@ -54,14 +54,11 @@ jobs:
             build/pdftext.dll
             build/pdftext_cli.exe
 
-  test:
-    needs: build
-    runs-on: windows-latest
-    defaults: { run: { shell: bash } }
+  # In parallel with build: the host app's pdf.js fork build and the test PDFs.
+  prepare:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: native, path: bin }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: The host app's pdf.js fork build
@@ -71,7 +68,7 @@ jobs:
           gh api repos/KleiKodesh/KleiKodeshProject/contents/KitveiHakodesh/vue-frontend/package.json -q .content | base64 -d > host-package.json
           url=$(node test/pdfjs-url.mjs host-package.json)
           echo "pdfjs-dist: $url"
-          mkdir -p pdfjs && cd pdfjs && echo '{"private":true}' > package.json
+          mkdir -p work/pdfjs && cd work/pdfjs && echo '{"private":true}' > package.json
           npm i --no-audit --no-fund "$url" > /dev/null
           ls -l node_modules/pdfjs-dist/build/pdf.min.mjs node_modules/pdfjs-dist/build/pdf.worker.min.mjs
       - name: pdf.js test corpus (KleiKodesh/pdf.js test/pdfs)
@@ -79,16 +76,45 @@ jobs:
           set -eo pipefail
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/KleiKodesh/pdf.js.git corpus
           git -C corpus sparse-checkout set test/pdfs
-          mkdir -p pdfs
+          mkdir -p work/pdfs
           # PDFs under 1 MB in the folder (linked files are not in git).
-          find corpus/test/pdfs -maxdepth 1 -iname '*.pdf' -size -1024k | sort | head -n 300 > list.txt
-          while read -r f; do cp "$f" pdfs/; done < list.txt
-          echo "corpus: $(ls pdfs | wc -l) PDFs"
+          find corpus/test/pdfs -maxdepth 1 -iname '*.pdf' -size -1024k | LC_ALL=C sort | head -n 400 > list.txt
+          while read -r f; do cp "$f" work/pdfs/; done < list.txt
+          echo "corpus: $(ls work/pdfs | wc -l) PDFs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: testdata
+          path: |
+            work/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs
+            work/pdfjs/node_modules/pdfjs-dist/build/pdf.worker.min.mjs
+            work/pdfs
+
+  test:
+    needs: [build, prepare]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: { shard: [0, 1, 2, 3] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native, path: bin }
+      - uses: actions/download-artifact@v4
+        with: { name: testdata, path: work }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Shard ${{ matrix.shard }} of 4
+        run: |
+          i=0; mkdir -p pdfs
+          for f in $(ls work/pdfs | LC_ALL=C sort); do [ $((i % 4)) -eq ${{ matrix.shard }} ] && cp "work/pdfs/$f" pdfs/; i=$((i+1)); done
+          echo "files: $(ls pdfs | wc -l)"
       - name: Node reference
-        run: node test/node-reference.mjs "$PWD/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf
+        run: node test/node-reference.mjs "$PWD/work/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf
       - name: DLL
         run: |
-          ./bin/pdftext_cli.exe pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs pdfjs/node_modules/pdfjs-dist/build/pdf.worker.min.mjs pdfs/*.pdf > dll.log
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          ./bin/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > dll.log
           echo "exit=$?"
           grep -E '^(VERSION|INIT|REINIT)' dll.log
           echo "error names:"; grep -E '^ERRNAME' dll.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20
