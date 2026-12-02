@@ -117,7 +117,7 @@ jobs:
           ./bin/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > dll.log
           echo "exit=$?"
           grep -E '^(VERSION|INIT|REINIT)' dll.log
-          echo "error names:"; grep -E '^ERRNAME' dll.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20
+          echo "error names:"; grep -E '^ERRNAME' dll.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20 || true
       - name: Compare (numbers only)
         run: node test/compare.mjs dll.log pdfs/*.pdf
 
