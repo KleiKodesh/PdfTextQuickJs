@@ -54,28 +54,74 @@ g.structuredClone ??= (value, options) => {
 g.navigator ??= { userAgent: "QuickJS", platform: "", language: "he" };
 if (!g.TextDecoder) {
   g.TextDecoder = class {
-    constructor(label = "utf-8", opts = {}) { this.enc = String(label).toLowerCase(); this.fatal = !!opts.fatal; }
+    // As the WHATWG Encoding standard: BOM stripped unless ignoreBOM, invalid sequences -> U+FFFD, or a TypeError when
+    // fatal (pdf.js's stringToPDFString relies on that throw to fall back to PDFDocEncoding).
+    constructor(label = "utf-8", opts = {}) {
+      const l = String(label).trim().toLowerCase();
+      this.enc = l === "utf8" || l === "unicode-1-1-utf-8" ? "utf-8" : l === "utf-16" ? "utf-16le" : l;
+      if (!["utf-8", "utf-16le", "utf-16be", "latin1", "iso-8859-1", "windows-1252", "ascii", "us-ascii"].includes(this.enc))
+        throw new RangeError(`TextDecoder: encoding ${label} is not supported`);
+      this.fatal = !!opts.fatal; this.ignoreBOM = !!opts.ignoreBOM;
+    }
     get encoding() { return this.enc; }
     decode(input) {
       if (input === undefined) return "";
-      const b = input instanceof Uint8Array ? input : new Uint8Array(input.buffer ?? input, input.byteOffset ?? 0, input.byteLength);
+      const b = input instanceof Uint8Array ? input : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
+      const out = [];
       let s = "";
-      if (this.enc === "utf-16be" || this.enc === "utf-16le" || this.enc === "utf-16") {
+      const flush = () => { if (out.length) { s += String.fromCharCode.apply(null, out); out.length = 0; } };
+      const push = u => { out.push(u); if (out.length >= 8192) flush(); };
+      const bad = () => { if (this.fatal) throw new TypeError("The encoded data was not valid for encoding " + this.enc); push(0xfffd); };
+      const n = b.length;
+      if (this.enc === "utf-16le" || this.enc === "utf-16be") {
         const be = this.enc === "utf-16be";
-        for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode(be ? (b[i] << 8) | b[i + 1] : b[i] | (b[i + 1] << 8));
-        return s;
-      }
-      if (this.enc === "utf-8" || this.enc === "utf8") {
-        for (let i = 0; i < b.length;) {
-          let c = b[i++];
-          if (c >= 0xf0) c = ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63);
-          else if (c >= 0xe0) c = ((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63);
-          else if (c >= 0xc0) c = ((c & 31) << 6) | (b[i++] & 63);
-          s += String.fromCodePoint(c);
+        let i = 0;
+        if (!this.ignoreBOM && n >= 2 && (be ? b[0] === 0xfe && b[1] === 0xff : b[0] === 0xff && b[1] === 0xfe)) i = 2;
+        for (; i + 1 < n; i += 2) {
+          const u = be ? (b[i] << 8) | b[i + 1] : b[i] | (b[i + 1] << 8);
+          if (u >= 0xd800 && u <= 0xdbff) {
+            const v = i + 3 < n ? (be ? (b[i + 2] << 8) | b[i + 3] : b[i + 2] | (b[i + 3] << 8)) : -1;
+            if (v >= 0xdc00 && v <= 0xdfff) { push(u); push(v); i += 2; } else bad();
+          } else if (u >= 0xdc00 && u <= 0xdfff) bad();
+          else push(u);
         }
+        if (i < n) bad();
+        flush();
         return s;
       }
-      for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+      if (this.enc === "utf-8") {
+        let i = 0;
+        if (!this.ignoreBOM && n >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
+        while (i < n) {
+          const c = b[i];
+          if (c < 0x80) { push(c); i++; continue; }
+          let need, cp, lo = 0x80, hi = 0xbf;
+          if (c >= 0xc2 && c <= 0xdf) { need = 1; cp = c & 0x1f; }
+          else if (c >= 0xe0 && c <= 0xef) { need = 2; cp = c & 0x0f; if (c === 0xe0) lo = 0xa0; if (c === 0xed) hi = 0x9f; }
+          else if (c >= 0xf0 && c <= 0xf4) { need = 3; cp = c & 0x07; if (c === 0xf0) lo = 0x90; if (c === 0xf4) hi = 0x8f; }
+          else { bad(); i++; continue; }
+          let j = i + 1, ok = true;
+          for (let k = 0; k < need; k++, j++) {
+            const d = b[j];
+            if (j >= n || d < lo || d > hi) { ok = false; break; }
+            lo = 0x80; hi = 0xbf;
+            cp = (cp << 6) | (d & 0x3f);
+          }
+          if (!ok) { bad(); i = j; continue; }   // the maximal valid prefix becomes one U+FFFD
+          if (cp >= 0x10000) { cp -= 0x10000; push(0xd800 + (cp >> 10)); push(0xdc00 + (cp & 0x3ff)); } else push(cp);
+          i = j;
+        }
+        flush();
+        return s;
+      }
+      if (this.enc !== "x-user-defined") {   // WHATWG: latin1, iso-8859-1 and ascii are all windows-1252
+        const W = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+                   0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178];
+        for (let i = 0; i < n; i++) push(b[i] >= 0x80 && b[i] < 0xa0 ? W[b[i] - 0x80] : b[i]);
+      } else {
+        for (let i = 0; i < n; i++) push(b[i]);
+      }
+      flush();
       return s;
     }
   };

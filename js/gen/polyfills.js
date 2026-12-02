@@ -2060,33 +2060,154 @@
   g2.navigator ??= { userAgent: "QuickJS", platform: "", language: "he" };
   if (!g2.TextDecoder) {
     g2.TextDecoder = class {
+      // As the WHATWG Encoding standard: BOM stripped unless ignoreBOM, invalid sequences -> U+FFFD, or a TypeError when
+      // fatal (pdf.js's stringToPDFString relies on that throw to fall back to PDFDocEncoding).
       constructor(label = "utf-8", opts = {}) {
-        this.enc = String(label).toLowerCase();
+        const l2 = String(label).trim().toLowerCase();
+        this.enc = l2 === "utf8" || l2 === "unicode-1-1-utf-8" ? "utf-8" : l2 === "utf-16" ? "utf-16le" : l2;
+        if (!["utf-8", "utf-16le", "utf-16be", "latin1", "iso-8859-1", "windows-1252", "ascii", "us-ascii"].includes(this.enc))
+          throw new RangeError(`TextDecoder: encoding ${label} is not supported`);
         this.fatal = !!opts.fatal;
+        this.ignoreBOM = !!opts.ignoreBOM;
       }
       get encoding() {
         return this.enc;
       }
       decode(input) {
         if (input === void 0) return "";
-        const b2 = input instanceof Uint8Array ? input : new Uint8Array(input.buffer ?? input, input.byteOffset ?? 0, input.byteLength);
+        const b2 = input instanceof Uint8Array ? input : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input);
+        const out = [];
         let s2 = "";
-        if (this.enc === "utf-16be" || this.enc === "utf-16le" || this.enc === "utf-16") {
-          const be2 = this.enc === "utf-16be";
-          for (let i2 = 0; i2 + 1 < b2.length; i2 += 2) s2 += String.fromCharCode(be2 ? b2[i2] << 8 | b2[i2 + 1] : b2[i2] | b2[i2 + 1] << 8);
-          return s2;
-        }
-        if (this.enc === "utf-8" || this.enc === "utf8") {
-          for (let i2 = 0; i2 < b2.length; ) {
-            let c2 = b2[i2++];
-            if (c2 >= 240) c2 = (c2 & 7) << 18 | (b2[i2++] & 63) << 12 | (b2[i2++] & 63) << 6 | b2[i2++] & 63;
-            else if (c2 >= 224) c2 = (c2 & 15) << 12 | (b2[i2++] & 63) << 6 | b2[i2++] & 63;
-            else if (c2 >= 192) c2 = (c2 & 31) << 6 | b2[i2++] & 63;
-            s2 += String.fromCodePoint(c2);
+        const flush = () => {
+          if (out.length) {
+            s2 += String.fromCharCode.apply(null, out);
+            out.length = 0;
           }
+        };
+        const push = (u2) => {
+          out.push(u2);
+          if (out.length >= 8192) flush();
+        };
+        const bad = () => {
+          if (this.fatal) throw new TypeError("The encoded data was not valid for encoding " + this.enc);
+          push(65533);
+        };
+        const n2 = b2.length;
+        if (this.enc === "utf-16le" || this.enc === "utf-16be") {
+          const be2 = this.enc === "utf-16be";
+          let i2 = 0;
+          if (!this.ignoreBOM && n2 >= 2 && (be2 ? b2[0] === 254 && b2[1] === 255 : b2[0] === 255 && b2[1] === 254)) i2 = 2;
+          for (; i2 + 1 < n2; i2 += 2) {
+            const u2 = be2 ? b2[i2] << 8 | b2[i2 + 1] : b2[i2] | b2[i2 + 1] << 8;
+            if (u2 >= 55296 && u2 <= 56319) {
+              const v2 = i2 + 3 < n2 ? be2 ? b2[i2 + 2] << 8 | b2[i2 + 3] : b2[i2 + 2] | b2[i2 + 3] << 8 : -1;
+              if (v2 >= 56320 && v2 <= 57343) {
+                push(u2);
+                push(v2);
+                i2 += 2;
+              } else bad();
+            } else if (u2 >= 56320 && u2 <= 57343) bad();
+            else push(u2);
+          }
+          if (i2 < n2) bad();
+          flush();
           return s2;
         }
-        for (let i2 = 0; i2 < b2.length; i2++) s2 += String.fromCharCode(b2[i2]);
+        if (this.enc === "utf-8") {
+          let i2 = 0;
+          if (!this.ignoreBOM && n2 >= 3 && b2[0] === 239 && b2[1] === 187 && b2[2] === 191) i2 = 3;
+          while (i2 < n2) {
+            const c2 = b2[i2];
+            if (c2 < 128) {
+              push(c2);
+              i2++;
+              continue;
+            }
+            let need, cp, lo = 128, hi = 191;
+            if (c2 >= 194 && c2 <= 223) {
+              need = 1;
+              cp = c2 & 31;
+            } else if (c2 >= 224 && c2 <= 239) {
+              need = 2;
+              cp = c2 & 15;
+              if (c2 === 224) lo = 160;
+              if (c2 === 237) hi = 159;
+            } else if (c2 >= 240 && c2 <= 244) {
+              need = 3;
+              cp = c2 & 7;
+              if (c2 === 240) lo = 144;
+              if (c2 === 244) hi = 143;
+            } else {
+              bad();
+              i2++;
+              continue;
+            }
+            let j2 = i2 + 1, ok = true;
+            for (let k2 = 0; k2 < need; k2++, j2++) {
+              const d2 = b2[j2];
+              if (j2 >= n2 || d2 < lo || d2 > hi) {
+                ok = false;
+                break;
+              }
+              lo = 128;
+              hi = 191;
+              cp = cp << 6 | d2 & 63;
+            }
+            if (!ok) {
+              bad();
+              i2 = j2;
+              continue;
+            }
+            if (cp >= 65536) {
+              cp -= 65536;
+              push(55296 + (cp >> 10));
+              push(56320 + (cp & 1023));
+            } else push(cp);
+            i2 = j2;
+          }
+          flush();
+          return s2;
+        }
+        if (this.enc !== "x-user-defined") {
+          const W2 = [
+            8364,
+            129,
+            8218,
+            402,
+            8222,
+            8230,
+            8224,
+            8225,
+            710,
+            8240,
+            352,
+            8249,
+            338,
+            141,
+            381,
+            143,
+            144,
+            8216,
+            8217,
+            8220,
+            8221,
+            8226,
+            8211,
+            8212,
+            732,
+            8482,
+            353,
+            8250,
+            339,
+            157,
+            382,
+            376
+          ];
+          for (let i2 = 0; i2 < n2; i2++) push(b2[i2] >= 128 && b2[i2] < 160 ? W2[b2[i2] - 128] : b2[i2]);
+        } else {
+          for (let i2 = 0; i2 < n2; i2++) push(b2[i2]);
+        }
+        flush();
         return s2;
       }
     };
