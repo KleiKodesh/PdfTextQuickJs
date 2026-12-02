@@ -110,7 +110,7 @@ jobs:
           for f in $(ls work/pdfs | LC_ALL=C sort); do [ $((i % 4)) -eq ${{ matrix.shard }} ] && cp "work/pdfs/$f" pdfs/; i=$((i+1)); done
           echo "files: $(ls pdfs | wc -l)"
       - name: Node reference
-        run: node test/node-reference.mjs "$PWD/work/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" pdfs/*.pdf
+        run: node test/node-reference.mjs "$PWD/work/pdfjs/node_modules/pdfjs-dist/build/pdf.min.mjs" "$PWD/work/pdfjs/node_modules/pdfjs-dist/build/pdf.worker.min.mjs" pdfs/*.pdf
       - name: DLL
         run: |
           B=work/pdfjs/node_modules/pdfjs-dist/build

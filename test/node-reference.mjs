@@ -17,10 +17,12 @@ Math.sumPrecise ??= values => {
   }
   return partials.length ? hi : -0;
 };
+// The worker on the main thread, as in the DLL ("fake worker"): argv[3] = pdf.worker.min.mjs.
+globalThis.pdfjsWorker = await import(pathToFileURL(process.argv[3]).href);
 const pdfjs = await import(pathToFileURL(process.argv[2]).href);
 const OPTIONS = { useSystemFonts: false, disableFontFace: true, isEvalSupported: false, verbosity: 0, useWorkerFetch: false, stopAtErrors: false };
 let ok = 0, failed = 0, ms = 0;
-for (const p of process.argv.slice(3)) {
+for (const p of process.argv.slice(4)) {
   const t0 = performance.now();
   const task = pdfjs.getDocument({ ...OPTIONS, data: new Uint8Array(readFileSync(p)) });
   try {
