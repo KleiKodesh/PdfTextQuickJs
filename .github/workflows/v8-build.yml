@@ -9,7 +9,7 @@ on:
     inputs:
       ref:
         description: "V8 git ref (tag or branch-heads/X.Y)"
-        default: "branch-heads/15.8"
+        default: "branch-heads/15.4"
 
 permissions:
   contents: write

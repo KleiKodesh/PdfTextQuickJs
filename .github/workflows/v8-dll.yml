@@ -8,7 +8,7 @@ on:
     inputs:
       v8_release:
         description: "Release tag of v8-build.yml's monolith"
-        default: "v8-branch-heads-15.8"
+        default: "v8-branch-heads-15.4"
       max_files:
         description: "Most corpus PDFs"
         default: "1000"
