@@ -20,6 +20,22 @@ g.__pdftext_runTimer = () => {
   return true;
 };
 g.__pdftext_clearTimers = () => timers.clear();
+// pdf.js's modern build calls Math.sumPrecise; an engine without it takes a fallback path with different text. Correctly
+// rounded sum (Shewchuk / Python fsum), as the proposal specifies (same as test/node-reference.mjs).
+Math.sumPrecise ??= values => {
+  const partials = [];
+  for (let x of values) {
+    x = +x; let i = 0;
+    for (let y of partials) { if (Math.abs(x) < Math.abs(y)) [x, y] = [y, x]; const hi = x + y, lo = y - (hi - x); if (lo) partials[i++] = lo; x = hi; }
+    partials.length = i; partials.push(x);
+  }
+  let n = partials.length, hi = 0;
+  if (n) {
+    hi = partials[--n];
+    while (n > 0) { const x = hi, y = partials[--n]; hi = x + y; const lo = y - (hi - x); if (lo) { if (n > 0 && ((lo < 0 && partials[n - 1] < 0) || (lo > 0 && partials[n - 1] > 0))) { const y2 = lo * 2, x2 = hi + y2; if (y2 === x2 - hi) hi = x2; } break; } }
+  }
+  return partials.length ? hi : -0;
+};
 g.queueMicrotask ??= fn => { Promise.resolve().then(fn); };
 const noop = () => {};
 g.console ??= {};

@@ -1993,6 +1993,38 @@
     return true;
   };
   g2.__pdftext_clearTimers = () => timers.clear();
+  Math.sumPrecise ??= (values) => {
+    const partials = [];
+    for (let x2 of values) {
+      x2 = +x2;
+      let i2 = 0;
+      for (let y2 of partials) {
+        if (Math.abs(x2) < Math.abs(y2)) [x2, y2] = [y2, x2];
+        const hi2 = x2 + y2, lo = y2 - (hi2 - x2);
+        if (lo) partials[i2++] = lo;
+        x2 = hi2;
+      }
+      partials.length = i2;
+      partials.push(x2);
+    }
+    let n2 = partials.length, hi = 0;
+    if (n2) {
+      hi = partials[--n2];
+      while (n2 > 0) {
+        const x2 = hi, y2 = partials[--n2];
+        hi = x2 + y2;
+        const lo = y2 - (hi - x2);
+        if (lo) {
+          if (n2 > 0 && (lo < 0 && partials[n2 - 1] < 0 || lo > 0 && partials[n2 - 1] > 0)) {
+            const y22 = lo * 2, x22 = hi + y22;
+            if (y22 === x22 - hi) hi = x22;
+          }
+          break;
+        }
+      }
+    }
+    return partials.length ? hi : -0;
+  };
   g2.queueMicrotask ??= (fn) => {
     Promise.resolve().then(fn);
   };
