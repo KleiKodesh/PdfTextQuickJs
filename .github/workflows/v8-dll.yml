@@ -1,0 +1,97 @@
+# The V8 build of pdftext.dll (src/pdftext_v8.cc, MSVC, the V8 monolith from v8-build.yml's release), checked against
+# pdf.js in Node (same text, as native.yml does for QuickJS) and timed against the QuickJS DLL, both in this one run on
+# the same runner and files. Numbers only. Attaches pdftext.dll (V8) to the prerelease `native-v8-<sha>`.
+name: v8-dll
+
+on:
+  workflow_dispatch:
+    inputs:
+      v8_release:
+        description: "Release tag of v8-build.yml's monolith"
+        default: "v8-branch-heads-15.8"
+      max_files:
+        description: "Most corpus PDFs"
+        default: "1000"
+
+permissions:
+  contents: write
+
+jobs:
+  v8-dll:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true }
+      - name: V8 monolith
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eo pipefail
+          gh release download "${{ inputs.v8_release }}" -R "${{ github.repository }}" -p v8-monolith-win-x64.zip -D /d
+          mkdir -p /d/v8 && cd /d/v8 && 7z x -bd /d/v8-monolith-win-x64.zip > /dev/null && cat args.txt && ls -l lib
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build (V8, MSVC)
+        run: |
+          set -eo pipefail
+          cmake -S . -B build-v8 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DPDFTEXT_ENGINE=V8 -DPDFTEXT_V8_DIR=D:/v8
+          cmake --build build-v8 2>&1 | tail -n 40
+          ls -l build-v8/pdftext.dll build-v8/pdftext_cli.exe
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-mimalloc
+      - name: Build (QuickJS, as native.yml)
+        shell: "msys2 {0}"
+        run: |
+          set -eo pipefail
+          cmake -S . -B build-qjs -G Ninja -DCMAKE_BUILD_TYPE=Release -DPDFTEXT_MIMALLOC=ON
+          cmake --build build-qjs 2>&1 | tail -n 5
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: The host app's pdf.js fork build
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eo pipefail
+          gh api repos/KleiKodesh/KleiKodeshProject/contents/KitveiHakodesh/vue-frontend/package.json -q .content | base64 -d > host-package.json
+          url=$(node test/pdfjs-url.mjs host-package.json)
+          mkdir -p work/pdfjs && cd work/pdfjs && echo '{"private":true}' > package.json
+          npm i --no-audit --no-fund "$url" > /dev/null
+      - name: Corpus
+        run: |
+          set -eo pipefail
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/KleiKodesh/pdf.js.git corpus
+          git -C corpus sparse-checkout set test/pdfs
+          mkdir -p pdfs
+          find corpus/test/pdfs -maxdepth 1 -iname '*.pdf' -size -51200k | LC_ALL=C sort > list.txt
+          head -n ${{ inputs.max_files }} list.txt | while read -r f; do cp "$f" pdfs/; done
+          echo "corpus: $(ls pdfs | wc -l) PDFs, $(du -sm pdfs | cut -f1) MB"
+      - name: QuickJS
+        run: |
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          ./build-qjs/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > qjs.log || true
+          grep -E '^(VERSION|INIT)' qjs.log
+      - name: V8
+        run: |
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          ./build-v8/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > v8.log || echo "exit=$?"
+          grep -E '^(VERSION|INIT|REINIT)' v8.log
+          echo "error names:"; grep -E '^ERRNAME' v8.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20 || true
+      - name: Speed (QuickJS vs V8 DLL)
+        run: node test/bench-logs.mjs qjs.log v8.log
+      - name: Text vs pdf.js in Node (numbers only)
+        run: |
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          node test/node-reference.mjs "$PWD/$B/pdf.min.mjs" "$PWD/$B/pdf.worker.min.mjs" pdfs/*.pdf
+          node test/compare.mjs v8.log pdfs/*.pdf
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          tag="native-v8-${{ github.sha }}"
+          gh release create "$tag" build-v8/pdftext.dll -R "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+            --title "Native V8 Windows x64 ${GITHUB_SHA::8}" --notes "pdftext.dll (V8 engine) built from ${{ github.sha }} by v8-dll.yml." \
+            || gh release upload "$tag" build-v8/pdftext.dll --clobber -R "${{ github.repository }}"
