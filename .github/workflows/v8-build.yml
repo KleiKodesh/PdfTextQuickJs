@@ -1,6 +1,6 @@
 # V8 as one static library (v8_monolith.lib, Windows x64, release) from the official V8 source, for the V8 build of
 # pdftext.dll. Built rarely (a new V8 version), so it is attached to the release `v8-<ref>` and the DLL build downloads it.
-# Args: V8's defaults (pointer compression, sandbox; their defines in include/v8-gn.h, used with V8_GN_HEADER), no ICU, snapshot built in, MSVC's C++ library (use_custom_libcxx=false) so the
+# Args: pointer compression, no sandbox (it needs libc++, the DLL uses MSVC's C++ library); the defines in include/v8-gn.h, used with V8_GN_HEADER), no ICU, snapshot built in, MSVC's C++ library (use_custom_libcxx=false) so the
 # DLL links it with plain MSVC; static CRT (/MT). The headers and the args go in the same zip.
 name: v8-build
 
@@ -53,7 +53,7 @@ jobs:
           # ...and target a Windows version newer than that SDK's headers know: target the SDK's own (26100 = WIN11_GE)
           grep -rn "NTDDI_VERSION=" build/config/win/BUILD.gn
           sed -i -E 's/NTDDI_VERSION=NTDDI_WIN[0-9A-Z_]+/NTDDI_VERSION=NTDDI_WIN11_GE/' build/config/win/BUILD.gn
-          gn.bat gen out/rel --args='is_debug=false is_component_build=false v8_monolithic=true v8_use_external_startup_data=false v8_enable_i18n_support=false v8_generate_external_defines_header=true use_custom_libcxx=false is_clang=true treat_warnings_as_errors=false symbol_level=0 v8_enable_webassembly=false target_cpu="x64" windows_sdk_version="'"$sdk"'"'
+          gn.bat gen out/rel --args='is_debug=false is_component_build=false v8_monolithic=true v8_use_external_startup_data=false v8_enable_i18n_support=false v8_generate_external_defines_header=true v8_enable_sandbox=false use_custom_libcxx=false is_clang=true treat_warnings_as_errors=false symbol_level=0 v8_enable_webassembly=false target_cpu="x64" windows_sdk_version="'"$sdk"'"'
           gn.bat args out/rel --list --short --overrides-only > out/rel/args.txt
           autoninja.bat -C out/rel v8_monolith > build.log 2>&1 || { tail -n 15 build.log; grep -n -B3 -A25 -E "error:|FAILED:" out/rel/siso_output | head -n 120; exit 1; }
           tail -n 5 build.log
