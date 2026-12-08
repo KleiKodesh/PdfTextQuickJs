@@ -52,7 +52,8 @@ jobs:
           grep -n "^SDK_VERSION" build/vs_toolchain.py build/toolchain/win/setup_toolchain.py
           gn.bat gen out/rel --args='is_debug=false is_component_build=false v8_monolithic=true v8_use_external_startup_data=false v8_enable_i18n_support=false v8_enable_sandbox=false v8_enable_pointer_compression=false use_custom_libcxx=false is_clang=true treat_warnings_as_errors=false symbol_level=0 v8_enable_webassembly=false target_cpu="x64" windows_sdk_version="'"$sdk"'"'
           gn.bat args out/rel --list --short --overrides-only > out/rel/args.txt
-          autoninja.bat -C out/rel v8_monolith 2>&1 | tail -n 40
+          autoninja.bat -C out/rel v8_monolith > build.log 2>&1 || { tail -n 15 build.log; grep -n -B3 -A25 -E "error:|FAILED:" out/rel/siso_output | head -n 120; exit 1; }
+          tail -n 5 build.log
           ls -l out/rel/obj/v8_monolith.lib
       - name: Package
         shell: bash
