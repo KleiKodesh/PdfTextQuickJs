@@ -1,0 +1,70 @@
+# Speed benchmark: the DLL (pdf.js in QuickJS) vs pdf.js in Node (V8), on one Windows runner, same pdf.js build (the host
+# app's fork), same files: the pdf.js test corpus PDFs in git, up to max_mb each. Manual only; numbers only in the log.
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_mb:
+        description: "Largest PDF to include (MB)"
+        default: "50"
+      max_files:
+        description: "Most PDFs to include"
+        default: "1000"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-mimalloc
+      - name: Build the DLL and CLI (as native.yml)
+        shell: "msys2 {0}"
+        run: |
+          set -eo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPDFTEXT_MIMALLOC=ON
+          cmake --build build 2>&1 | tail -n 5
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: The host app's pdf.js fork build
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eo pipefail
+          gh api repos/KleiKodesh/KleiKodeshProject/contents/KitveiHakodesh/vue-frontend/package.json -q .content | base64 -d > host-package.json
+          url=$(node test/pdfjs-url.mjs host-package.json)
+          mkdir -p work/pdfjs && cd work/pdfjs && echo '{"private":true}' > package.json
+          npm i --no-audit --no-fund "$url" > /dev/null
+      - name: Corpus
+        shell: bash
+        run: |
+          set -eo pipefail
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/KleiKodesh/pdf.js.git corpus
+          git -C corpus sparse-checkout set test/pdfs
+          mkdir -p pdfs
+          find corpus/test/pdfs -maxdepth 1 -iname '*.pdf' -size -$(( ${{ inputs.max_mb }} * 1024 ))k | LC_ALL=C sort > list.txt
+          head -n ${{ inputs.max_files }} list.txt | while read -r f; do cp "$f" pdfs/; done
+          echo "corpus: $(ls pdfs | wc -l) PDFs, $(du -sm pdfs | cut -f1) MB"
+      - name: QuickJS (DLL)
+        shell: bash
+        run: |
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          ./build/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > dll.log || true
+          grep -E '^(VERSION|INIT)' dll.log
+      - name: V8 (Node) and comparison
+        shell: bash
+        run: |
+          B=work/pdfjs/node_modules/pdfjs-dist/build
+          node test/bench.mjs "$PWD/$B/pdf.min.mjs" "$PWD/$B/pdf.worker.min.mjs" dll.log pdfs/*.pdf
