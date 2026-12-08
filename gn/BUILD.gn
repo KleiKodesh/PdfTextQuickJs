@@ -1,0 +1,23 @@
+# pdftext.dll (V8 engine) and pdftext_cli.exe as targets of V8's own gn build; .github/workflows/v8-dll.yml copies this
+# folder's sources to //pdftext and this file to //pdftext/BUILD.gn. gen/*.c are the embedded JS (cmake/embed.cmake).
+shared_library("pdftext") {
+  output_name = "pdftext"
+  sources = [
+    "gen/pdftext_extract_mjs.c",
+    "gen/pdftext_polyfills_js.c",
+    "src/pdftext_v8.cc",
+  ]
+  include_dirs = [ "include" ]
+  deps = [ "//:v8_monolith" ]
+  configs -= [ "//build/config/compiler:chromium_code" ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
+}
+
+executable("pdftext_cli") {
+  sources = [ "tools/pdftext_cli.c" ]
+  include_dirs = [ "include" ]
+  deps = [ ":pdftext" ]
+  ldflags = [ "/STACK:67108864" ]
+  configs -= [ "//build/config/compiler:chromium_code" ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
+}

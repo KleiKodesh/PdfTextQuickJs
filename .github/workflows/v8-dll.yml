@@ -1,14 +1,16 @@
-# The V8 build of pdftext.dll (src/pdftext_v8.cc, MSVC, the V8 monolith from v8-build.yml's release), checked against
-# pdf.js in Node (same text, as native.yml does for QuickJS) and timed against the QuickJS DLL, both in this one run on
-# the same runner and files. Numbers only. Attaches pdftext.dll (V8) to the prerelease `native-v8-<sha>`.
+# The V8 build of pdftext.dll (src/pdftext_v8.cc), built INSIDE V8's own gn build: same clang-cl, same libc++, V8's default
+# settings (pointer compression, sandbox; ICU and WebAssembly off, snapshot built in). Building it outside (MSVC + MSVC's
+# C++ library) needs non-default V8 settings that V8 15.x no longer builds. Then, in the same run: its text checked against
+# pdf.js in Node, and its speed against the QuickJS DLL (same runner, same files). Numbers only.
+# Attaches pdftext.dll (V8) to the prerelease `native-v8-<sha>`.
 name: v8-dll
 
 on:
   workflow_dispatch:
     inputs:
-      v8_release:
-        description: "Release tag of v8-build.yml's monolith"
-        default: "v8-branch-heads-15.4"
+      ref:
+        description: "V8 git ref (branch-heads/X.Y or a tag)"
+        default: "branch-heads/15.8"
       max_files:
         description: "Most corpus PDFs"
         default: "1000"
@@ -17,25 +19,75 @@ permissions:
   contents: write
 
 jobs:
-  v8-dll:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: depot_tools
+        run: |
+          git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git /d/depot_tools
+          echo "D:\\depot_tools" >> "$GITHUB_PATH"
+      - name: V8 source
+        run: |
+          set -eo pipefail
+          git config --global core.autocrlf false
+          git config --global core.filemode false
+          git config --global depot-tools.allowGlobalGitConfig false
+          mkdir -p /d/v8src && cd /d/v8src
+          gclient.bat config --unmanaged --name v8 https://chromium.googlesource.com/v8/v8.git
+          git init -q v8 && cd v8
+          git remote add origin https://chromium.googlesource.com/v8/v8.git
+          git fetch -q --depth 1 origin "refs/${{ inputs.ref }}" || git fetch -q --depth 1 origin "refs/tags/${{ inputs.ref }}"
+          git checkout -q FETCH_HEAD
+          cd .. && gclient.bat sync -D --no-history --shallow 2>&1 | tail -n 5
+          cd v8 && git log -1 --format="V8 commit %H"
+      - name: pdftext inside the V8 tree
+        run: |
+          set -eo pipefail
+          P=/d/v8src/v8/pdftext
+          mkdir -p $P/gen
+          cp -r src include tools $P/
+          cmake -DIN=js/gen/polyfills.js -DOUT=$P/gen/pdftext_polyfills_js.c -DNAME=pdftext_polyfills_js -P cmake/embed.cmake
+          cmake -DIN=js/extract.mjs -DOUT=$P/gen/pdftext_extract_mjs.c -DNAME=pdftext_extract_mjs -P cmake/embed.cmake
+          cp gn/BUILD.gn $P/BUILD.gn
+          printf '\ngroup("pdftext_all") {\n  deps = [ "//pdftext:pdftext", "//pdftext:pdftext_cli" ]\n}\n' >> /d/v8src/v8/BUILD.gn
+      - name: Windows SDK the runner has
+        run: |
+          set -eo pipefail
+          cd /d/v8src/v8
+          sdk=$(ls "/c/Program Files (x86)/Windows Kits/10/Include" | grep -E '^10\.' | while read v; do [ -d "/c/Program Files (x86)/Windows Kits/10/Include/$v/um" ] && echo "$v" || true; done | sort -V | tail -n 1)
+          echo "Windows SDK: $sdk"
+          # V8's toolchain scripts ask for a fixed, newer SDK, and target a Windows version that SDK's headers know
+          sed -i "s/^SDK_VERSION = .*/SDK_VERSION = '$sdk'/" build/vs_toolchain.py build/toolchain/win/setup_toolchain.py
+          sed -i -E 's/NTDDI_VERSION=NTDDI_WIN[0-9A-Z_]+/NTDDI_VERSION=NTDDI_WIN11_GE/' build/config/win/BUILD.gn
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /d/v8src/v8
+          gn.bat gen out/rel --args='is_debug=false is_component_build=false v8_monolithic=true v8_use_external_startup_data=false v8_enable_i18n_support=false v8_enable_webassembly=false treat_warnings_as_errors=false symbol_level=0 target_cpu="x64"'
+          autoninja.bat -C out/rel pdftext_all > build.log 2>&1 || { tail -n 15 build.log; grep -n -B3 -A25 -E "error:|FAILED:" out/rel/siso_output | head -n 120; exit 1; }
+          tail -n 3 build.log
+          ls -l out/rel/pdftext.dll out/rel/pdftext_cli.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v8-dll
+          path: |
+            D:/v8src/v8/out/rel/pdftext.dll
+            D:/v8src/v8/out/rel/pdftext_cli.exe
+
+  test:
+    needs: build
     runs-on: windows-latest
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
         with: { submodules: true }
-      - name: V8 monolith
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          set -eo pipefail
-          gh release download "${{ inputs.v8_release }}" -R "${{ github.repository }}" -p v8-monolith-win-x64.zip -D /d
-          mkdir -p /d/v8 && cd /d/v8 && 7z x -bd /d/v8-monolith-win-x64.zip > /dev/null && cat args.txt && ls -l lib
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: Build (V8, MSVC)
-        run: |
-          set -eo pipefail
-          cmake -S . -B build-v8 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DPDFTEXT_ENGINE=V8 -DPDFTEXT_V8_DIR=D:/v8
-          cmake --build build-v8 2>&1 | tail -n 40
-          ls -l build-v8/pdftext.dll build-v8/pdftext_cli.exe
+      - uses: actions/download-artifact@v4
+        with: { name: v8-dll, path: build-v8 }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -50,7 +102,7 @@ jobs:
         run: |
           set -eo pipefail
           cmake -S . -B build-qjs -G Ninja -DCMAKE_BUILD_TYPE=Release -DPDFTEXT_MIMALLOC=ON
-          cmake --build build-qjs 2>&1 | tail -n 5
+          cmake --build build-qjs 2>&1 | tail -n 3
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: The host app's pdf.js fork build
@@ -80,6 +132,7 @@ jobs:
           B=work/pdfjs/node_modules/pdfjs-dist/build
           ./build-v8/pdftext_cli.exe $B/pdf.min.mjs $B/pdf.worker.min.mjs pdfs/*.pdf > v8.log || echo "exit=$?"
           grep -E '^(VERSION|INIT|REINIT)' v8.log
+          echo "results: $(grep -c '^RESULT' v8.log)"
           echo "error names:"; grep -E '^ERRNAME' v8.log | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 20 || true
       - name: Speed (QuickJS vs V8 DLL)
         run: node test/bench-logs.mjs qjs.log v8.log
@@ -89,6 +142,7 @@ jobs:
           node test/node-reference.mjs "$PWD/$B/pdf.min.mjs" "$PWD/$B/pdf.worker.min.mjs" pdfs/*.pdf
           node test/compare.mjs v8.log pdfs/*.pdf
       - name: Release
+        if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           tag="native-v8-${{ github.sha }}"
