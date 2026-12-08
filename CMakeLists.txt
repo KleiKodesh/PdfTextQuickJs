@@ -39,6 +39,8 @@ if(PDFTEXT_ENGINE STREQUAL "V8")
   endif()
   add_library(pdftext SHARED src/pdftext_v8.cc ${GEN}/pdftext_polyfills_js.c ${GEN}/pdftext_extract_mjs.c)
   target_compile_features(pdftext PRIVATE cxx_std_20)
+  # the build's feature defines (pointer compression, sandbox, ...) from v8-gn.h, as v8-build.yml built the library
+  target_compile_definitions(pdftext PRIVATE V8_GN_HEADER)
   target_compile_options(pdftext PRIVATE /Zc:__cplusplus /permissive-)
   target_include_directories(pdftext PRIVATE ${PDFTEXT_V8_DIR}/include)
   target_link_libraries(pdftext PRIVATE ${PDFTEXT_V8_DIR}/lib/v8_monolith.lib winmm dbghelp advapi32 user32 ws2_32 bcrypt ntdll)
